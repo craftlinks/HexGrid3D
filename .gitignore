@@ -88,6 +88,9 @@ web_modules/
 
 # Nuxt.js build / generate output
 .nuxt
+# Build and experiment run artifacts
+out/
+runs/
 dist
 
 # Gatsby files
@@ -97,7 +100,10 @@ dist
 # public
 
 # vuepress build output
-.vuepress/dist
+.vuepress/# Build and experiment run artifacts
+out/
+runs/
+dist
 
 # vuepress v2.x temp and cache directory
 .temp

@@ -1,0 +1,135 @@
+* {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: #0a0b0f;
+  color: #e4e7ef;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  overflow: hidden;
+}
+
+.layout {
+  display: grid;
+  grid-template-columns: 310px 1fr;
+  height: 100vh;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  background: #11131b;
+  border-right: 1px solid #232838;
+  overflow-y: auto;
+}
+
+header h1 {
+  margin: 0;
+  font-size: 1.25rem;
+  letter-spacing: 0.02em;
+}
+
+.subtitle {
+  margin: 2px 0 0;
+  font-size: 0.78rem;
+  color: #8a94ad;
+}
+
+.field, .param-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.82rem;
+  color: #b7c0d4;
+}
+
+select, button {
+  background: #1a1f2e;
+  color: #e4e7ef;
+  border: 1px solid #2e364d;
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 0.84rem;
+}
+
+select:focus, button:focus {
+  outline: 1px solid #5c8dff;
+}
+
+.desc {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: #9ba5be;
+  background: #151925;
+  border: 1px solid #222738;
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.params {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.checkbox {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+  color: #b7c0d4;
+}
+
+.buttons {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+button {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+button:hover {
+  background: #242b40;
+}
+
+.hud {
+  margin-top: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.75rem;
+  color: #82cfff;
+  background: #0d1018;
+  border: 1px solid #1e2433;
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.viewport {
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+#hex-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+#hex-canvas:active {
+  cursor: grabbing;
+}

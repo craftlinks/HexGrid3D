@@ -1,24 +1,15 @@
 {
   "name": "hexgrid3d-webgpu",
-  "module": "index.ts",
-  "version": "0.0.1",
-  "description": "3D Hexagon Grid with WebGPU",
-  "main": "index.ts",
-  "scripts": {
-    "start": "bun run index.ts",
-    "bundle": "bun build index.ts --outdir ./out"
-  },
+  "version": "1.0.0",
+  "description": "Isolated & refactored WebGPU hexagonal-grid cellular automata and morphogenesis simulation suite (Young 1984, Hex-Lenia, Ishida 2020)",
   "type": "module",
   "author": "CraftLinks",
   "license": "ISC",
-  "dependencies": {
-    "@webgpu/types": "^0.1.40",
-    "@types/web": "^0.0.139"
-  },
-  "devDependencies": {
-    "@types/bun": "latest"
-  },
-  "peerDependencies": {
-    "typescript": "^5.0.0"
+  "scripts": {
+    "build": "bun run scripts/build.ts",
+    "dev": "bun run server.ts",
+    "test": "bun test",
+    "replicate": "bun run scripts/replicate.ts",
+    "bench": "bun run scripts/bench.ts"
   }
 }

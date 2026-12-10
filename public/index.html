@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>HexGrid3D — Living Computation</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="layout">
+    <aside class="panel">
+      <header>
+        <h1>HexGrid3D</h1>
+        <p class="subtitle">Living Computation · WebGPU Hex Simulations</p>
+      </header>
+
+      <label class="field">
+        <span>Experiment Preset</span>
+        <select id="preset-select"></select>
+      </label>
+
+      <p id="preset-desc" class="desc"></p>
+
+      <div class="row">
+        <label class="field">
+          <span>Grid Size</span>
+          <select id="grid-select">
+            <option value="64">64 × 64</option>
+            <option value="100">100 × 100</option>
+            <option value="128">128 × 128</option>
+            <option value="256">256 × 256</option>
+            <option value="512">512 × 512</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span>Rate: <strong id="speed-val">20 Hz</strong></span>
+          <input id="speed-slider" type="range" min="1" max="120" value="20" />
+        </label>
+      </div>
+
+      <div id="dynamic-params" class="params"></div>
+
+      <label class="checkbox">
+        <input id="border-toggle" type="checkbox" checked />
+        <span>Show hex cell borders</span>
+      </label>
+
+      <div class="buttons">
+        <button id="play-btn" type="button">Pause</button>
+        <button id="step-btn" type="button">Step</button>
+        <button id="reset-btn" type="button">Reset</button>
+      </div>
+
+      <footer id="hud-stats" class="hud">Initializing…</footer>
+    </aside>
+
+    <main class="viewport">
+      <canvas id="hex-canvas"></canvas>
+    </main>
+  </div>
+  <script type="module" src="./index.js"></script>
+</body>
+</html>
