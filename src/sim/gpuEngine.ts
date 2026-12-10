@@ -111,17 +111,13 @@ export class GpuHexEngine {
     device: GPUDevice,
     context: GPUCanvasContext,
     format: string,
-    renderCode: string,
-    caCode: string,
-    ishidaCode: string,
+    renderModule: GPUShaderModule,
+    caModule: GPUShaderModule,
+    ishidaModule: GPUShaderModule,
   ) {
     this.device = device;
     this.context = context;
     this.format = format;
-
-    const renderModule = device.createShaderModule({ label: "hex_render", code: renderCode });
-    const caModule = device.createShaderModule({ label: "hex_ca", code: caCode });
-    const ishidaModule = device.createShaderModule({ label: "ishida_gather", code: ishidaCode });
 
     this.renderPipeline = device.createRenderPipeline({
       label: "hex_render_pipeline",
@@ -198,6 +194,40 @@ export class GpuHexEngine {
       throw new Error("Could not acquire a WebGPU adapter.");
     }
     const device = await adapter.requestDevice();
+    device.addEventListener?.("uncapturederror", (ev) => {
+      console.error("[WebGPU uncapturederror]", ev.error.message);
+    });
+    const [renderCode, caCode, ishidaCode] = await Promise.all([
+      fetch("./shaders/hex_render.wgsl").then((r) => r.text()),
+      fetch("./shaders/hex_ca.wgsl").then((r) => r.text()),
+      fetch("./shaders/ishida_gather.wgsl").then((r) => r.text()),
+    ]);
+
+    const renderModule = device.createShaderModule({ label: "hex_render", code: renderCode });
+    const caModule = device.createShaderModule({ label: "hex_ca", code: caCode });
+    const ishidaModule = device.createShaderModule({ label: "ishida_gather", code: ishidaCode });
+
+    const checkMod = async (name: string, mod: GPUShaderModule): Promise<string[]> => {
+      const info = await mod.getCompilationInfo?.();
+      if (!info) return [];
+      return info.messages
+        .filter((m) => m.type === "error")
+        .map((m) => `[WGSL ${name} L${m.lineNum}:${m.linePos}] ${m.message}`);
+    };
+    const errors = (
+      await Promise.all([
+        checkMod("hex_render", renderModule),
+        checkMod("hex_ca", caModule),
+        checkMod("ishida_gather", ishidaModule),
+      ])
+    ).flat();
+    if (errors.length > 0) {
+      for (const e of errors) console.error(e);
+      throw new Error(errors.join(" | "));
+    }
+
+    // Acquire canvas WebGPU context only after shaders compile cleanly so
+    // Canvas2D fallback remains usable if WebGPU initialization fails.
     const context = canvas.getContext("webgpu") as unknown as GPUCanvasContext | null;
     if (!context) {
       throw new Error("Could not create a WebGPU canvas context.");
@@ -205,13 +235,7 @@ export class GpuHexEngine {
     const format = navigator.gpu.getPreferredCanvasFormat();
     context.configure({ device, format, alphaMode: "opaque" });
 
-    const [renderCode, caCode, ishidaCode] = await Promise.all([
-      fetch("./shaders/hex_render.wgsl").then((r) => r.text()),
-      fetch("./shaders/hex_ca.wgsl").then((r) => r.text()),
-      fetch("./shaders/ishida_gather.wgsl").then((r) => r.text()),
-    ]);
-
-    return new GpuHexEngine(device, context, format, renderCode, caCode, ishidaCode);
+    return new GpuHexEngine(device, context, format, renderModule, caModule, ishidaModule);
   }
 
   loadPreset(preset: ExperimentPreset, width?: number, height?: number, seed?: number): void {
@@ -596,7 +620,7 @@ export class GpuHexEngine {
         const pass = encoder.beginComputePass();
         pass.setPipeline(this.caPipeline);
         pass.setBindGroup(0, this.activeSlot === 0 ? this.caBG_AB : this.caBG_BA);
-        pass.dispatchWorkgroups(wgX, wgY);
+        pass.dispatchWorkgroups(Math.ceil(this.width / 8), Math.ceil(this.height / 8));
         pass.end();
         this.activeSlot = this.activeSlot === 0 ? 1 : 0;
       }

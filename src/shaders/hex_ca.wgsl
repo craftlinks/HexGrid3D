@@ -29,12 +29,12 @@ struct SimParams {
 @group(0) @binding(1) var<storage, read> current_colors: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> next_colors: array<vec4f>;
 
-const WG_SIZE: u32 = 16u;
+const WG_SIZE: u32 = 8u;
 const HALO: i32 = 10;
-const TILE_DIM: i32 = 36;
-const TILE_CELLS: u32 = 1296u;
+const TILE_DIM: i32 = 28; // 8 + 2 * 10
+const TILE_CELLS: u32 = 784u; // 28 * 28 = 12,544 bytes (< 16 KB baseline WebGPU limit)
 
-var<workgroup> tile: array<vec4f, 1296>;
+var<workgroup> tile: array<vec4f, 784>;
 
 fn wrap_i32(v: i32, n: i32) -> i32 {
     let m = v % n;
@@ -49,7 +49,7 @@ fn tile_read(lx: i32, ly: i32) -> vec3f {
     return tile[u32(ly * TILE_DIM + lx)].rgb;
 }
 
-@compute @workgroup_size(16, 16)
+@compute @workgroup_size(8, 8)
 fn main(
     @builtin(global_invocation_id) gid: vec3u,
     @builtin(local_invocation_id) lid: vec3u,
@@ -62,7 +62,7 @@ fn main(
     let origin_y = i32(wgid.y * WG_SIZE) - HALO;
     let flat_tid = lid.y * WG_SIZE + lid.x;
 
-    for (var i = flat_tid; i < TILE_CELLS; i = i + 256u) {
+    for (var i = flat_tid; i < TILE_CELLS; i = i + 64u) {
         let tx = i32(i % u32(TILE_DIM));
         let ty = i32(i / u32(TILE_DIM));
         tile[i] = current_colors[wrap_index(origin_x + tx, origin_y + ty, w, h)];

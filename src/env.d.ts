@@ -12,6 +12,7 @@ interface GPUDevice {
   };
   queue: GPUQueue;
   lost: Promise<{ reason?: string; message: string }>;
+  addEventListener?(type: string, listener: (ev: { error: { message: string } }) => void): void;
   createShaderModule(descriptor: { label?: string; code: string }): GPUShaderModule;
   createBuffer(descriptor: { label?: string; size: number; usage: number; mappedAtCreation?: boolean }): GPUBuffer;
   createComputePipeline(descriptor: Record<string, unknown>): GPUComputePipeline;
@@ -27,7 +28,11 @@ interface GPUQueue {
   onSubmittedWorkDone(): Promise<void>;
 }
 
-interface GPUShaderModule {}
+interface GPUShaderModule {
+  getCompilationInfo?(): Promise<{
+    messages: Array<{ type: string; lineNum: number; linePos: number; message: string }>;
+  }>;
+}
 interface GPUBuffer {
   size: number;
   destroy(): void;

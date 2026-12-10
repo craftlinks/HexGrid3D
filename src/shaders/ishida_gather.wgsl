@@ -43,8 +43,8 @@ fn init_step(@builtin(global_invocation_id) gid: vec3u) {
         return;
     }
     let idx = gid.y * ip.grid_width + gid.x;
-    let active = state_in[idx] > 0u;
-    bin_out[idx] = select(0.0, ip.init_tokens, active);
+    let is_active = state_in[idx] > 0u;
+    bin_out[idx] = select(0.0, ip.init_tokens, is_active);
     accum[idx] = vec2f(0.0, 0.0);
 }
 
