@@ -182,11 +182,16 @@ async function bootstrap(): Promise<void> {
   let stepsPerSecond = 20;
   let toolMode: "paint" | "pan" = "paint";
 
-  // Restore from URL hash if present, else start on Young (1984) Labyrinth
+  // Restore from URL hash (#cfg=...) or ?preset=<id>, else start on Young (1984) Labyrinth
   const shared = decodeSharedConfig(window.location.hash);
+  const queryPresetId = new URLSearchParams(window.location.search).get("preset");
+  let initialPresetId = "young-1984-v3";
+  if (queryPresetId && EXPERIMENT_PRESETS.some((p) => p.id === queryPresetId)) {
+    initialPresetId = queryPresetId;
+  }
   let currentPreset: ExperimentPreset = shared
     ? shared.preset
-    : structuredClone(getPresetById("young-1984-v3"));
+    : structuredClone(getPresetById(initialPresetId));
   let gridDim = shared ? shared.gridDim : currentPreset.defaultGrid[0];
   presetSelect.value = currentPreset.id;
   gridSelect.value = String(gridDim);
@@ -517,7 +522,7 @@ async function bootstrap(): Promise<void> {
     else if (cpuEngine && ctx2d) renderCpuToCanvas(ctx2d, cpuEngine, view);
 
     const a = document.createElement("a");
-    a.download = `hexgrid3d-${currentPreset.id}-t${gpuEngine?.stepCount ?? cpuEngine?.stepCount ?? 0}.png`;
+    a.download = `hexgrid-${currentPreset.id}-t${gpuEngine?.stepCount ?? cpuEngine?.stepCount ?? 0}.png`;
     a.href = canvas.toDataURL("image/png");
     a.click();
     showToast("Exported PNG snapshot!");

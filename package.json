@@ -1,7 +1,7 @@
 {
-  "name": "hexgrid3d-webgpu",
+  "name": "hexgrid-webgpu",
   "version": "1.0.0",
-  "description": "Isolated & refactored WebGPU hexagonal-grid cellular automata and morphogenesis simulation suite (Young 1984, Hex-Lenia, Ishida 2020)",
+  "description": "WebGPU hexagonal-grid compute substrate for cellular automata and morphogenesis simulations (Young 1984, Hex-Lenia, Ishida 2020)",
   "type": "module",
   "author": "CraftLinks",
   "license": "ISC",

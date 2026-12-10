@@ -26,4 +26,4 @@ const server = Bun.serve({
   },
 });
 
-console.log(`HexGrid3D serving at http://localhost:${server.port}`);
+console.log(`HexGrid serving at http://localhost:${server.port}`);

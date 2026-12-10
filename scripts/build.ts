@@ -21,4 +21,4 @@ cpSync("public/index.html", "out/index.html");
 cpSync("public/styles.css", "out/styles.css");
 cpSync("src/shaders", "out/shaders", { recursive: true });
 
-console.log(`Built HexGrid3D -> out/ (${result.outputs.length} bundle + assets)`);
+console.log(`Built HexGrid -> out/ (${result.outputs.length} bundle + assets)`);

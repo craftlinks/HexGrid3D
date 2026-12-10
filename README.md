@@ -1,6 +1,6 @@
-# HexGrid3D — Living Computation on Hexagonal Grids
+# HexGrid — WebGPU Hexagonal Morphogenesis Lab
 
-Isolated and refactored hexagonal-grid cellular automata and morphogenesis simulation suite, extracted from the original `craftlinks/HexGrid3D` commit history (`c7f6a0b`–`fb05e68`, Feb–Mar 2024).
+Isolated and refactored hexagonal-grid compute substrate and morphogenesis simulation lab, extracted from the original `craftlinks/HexGrid3D` commit history (`c7f6a0b`–`fb05e68`, Feb–Mar 2024).
 
 > Original `main` (which later pivoted to continuous Particle Lenia and Particle Life) is preserved locally at git tag `archive/pre-isolation-main`.
 
