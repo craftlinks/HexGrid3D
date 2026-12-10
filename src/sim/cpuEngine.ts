@@ -1,16 +1,13 @@
 /**
  * Zero-allocation TypeScript CPU simulation engine with 1:1 mathematical parity
- * to the WGSL compute shaders (`hex_ca.wgsl` and `ishida_gather.wgsl`).
- *
- * Used for:
- *   - Deterministic headless experiment replication & metrics
- *   - Unit testing (conservation, symmetry, toroidal wrapping)
- *   - CPU fallback when WebGPU is unavailable
- *   - Benchmarking against the original `src/simulation/simulation.ts`
+ * to the WGSL compute shaders (`hex_ca.wgsl` and `ishida_gather.wgsl`),
+ * plus interactive hex brush painting and optional stochastic Ishida comparison mode.
  */
 
 import {
+  axialDeltaToOffsetDelta,
   buildParityOffsetTable,
+  buildSpiralOffsets,
   EVEN_R_NEIGHBORS,
   wrap,
 } from "../hex/coords";
@@ -36,10 +33,6 @@ export interface GridMetrics {
   changedCells: number;
 }
 
-/**
- * Generate initial RGBA Float32Array (4 floats/cell) and optional binary state Uint32Array
- * for any ExperimentPreset.
- */
 export function createInitialGrid(
   preset: ExperimentPreset,
   width: number,
@@ -52,7 +45,6 @@ export function createInitialGrid(
   const tokens = new Float32Array(n);
   const rng = createRng(seedOverride ?? preset.seed);
 
-  // Initialize alpha to 1.0
   for (let i = 0; i < n; i++) {
     colors[i * 4 + 3] = 1.0;
   }
@@ -143,13 +135,12 @@ export class CpuHexEngine {
   private lowerAcc: Float32Array;
   private totalAcc: Float32Array;
 
-  // Cached parity offset tables for ring rules
   private innerTables: [Int32Array, Int32Array] | null = null;
   private outerTables: [Int32Array, Int32Array] | null = null;
   private cachedRingKey = "";
 
-  // Cached 6-neighbor index table: 6 * width * height u32 indices for O(1) gather
   private neighborTable: Uint32Array;
+  private paintRng = createRng(2026);
 
   stepCount = 0;
   private lastChangedCells = 0;
@@ -215,6 +206,70 @@ export class CpuHexEngine {
     this.lastChangedCells = 0;
   }
 
+  clear(): void {
+    const n = this.width * this.height;
+    this.colorsA.fill(0);
+    this.colorsB.fill(0);
+    for (let i = 0; i < n; i++) {
+      this.colorsA[i * 4 + 3] = 1.0;
+      this.colorsB[i * 4 + 3] = 1.0;
+    }
+    this.stateA.fill(0);
+    this.stateB.fill(0);
+    this.binA.fill(0);
+    this.binB.fill(0);
+    this.lowerAcc.fill(0);
+    this.totalAcc.fill(0);
+    this.stepCount = 0;
+    this.lastChangedCells = 0;
+  }
+
+  /** Paint or erase a hexagonal disk of radius `radius` centered at `(cx, cy)`. */
+  paintHex(cx: number, cy: number, radius: number, erase: boolean): void {
+    const offsets = buildSpiralOffsets(0, Math.max(0, Math.min(radius, 8)));
+    const par = (cy & 1) as 0 | 1;
+    const initTok = this.preset.ishida?.initTokens ?? 10000;
+    const activeCol = this.preset.ring?.activeColor ?? [0.95, 0.97, 1.0];
+    const isRgbContinuous =
+      this.preset.family === "ring-lenia" ||
+      this.preset.family === "gaussian-lenia" ||
+      this.preset.family === "continuous-ca";
+
+    for (const { dq, dr } of offsets) {
+      const [dx, dy] = axialDeltaToOffsetDelta(dq, dr, par);
+      const nx = wrap(cx + dx, this.width);
+      const ny = wrap(cy + dy, this.height);
+      const idx = ny * this.width + nx;
+      const i4 = idx * 4;
+
+      if (erase) {
+        this.stateA[idx] = 0;
+        this.binA[idx] = 0;
+        this.colorsA[i4] = 0;
+        this.colorsA[i4 + 1] = 0;
+        this.colorsA[i4 + 2] = 0;
+        this.colorsA[i4 + 3] = 1;
+      } else {
+        this.stateA[idx] = 1;
+        this.binA[idx] = initTok;
+        if (this.preset.family === "first-ca" || this.preset.family === "rgb-ca") {
+          this.colorsA[i4] = 1.0;
+          this.colorsA[i4 + 1] = 0.0;
+          this.colorsA[i4 + 2] = 0.0;
+        } else if (isRgbContinuous) {
+          this.colorsA[i4] = 0.25 + this.paintRng() * 0.55;
+          this.colorsA[i4 + 1] = 0.25 + this.paintRng() * 0.55;
+          this.colorsA[i4 + 2] = 0.25 + this.paintRng() * 0.55;
+        } else {
+          this.colorsA[i4] = activeCol[0];
+          this.colorsA[i4 + 1] = activeCol[1];
+          this.colorsA[i4 + 2] = activeCol[2];
+        }
+        this.colorsA[i4 + 3] = 1;
+      }
+    }
+  }
+
   getColors(): Float32Array {
     return this.colorsA;
   }
@@ -236,13 +291,18 @@ export class CpuHexEngine {
         break;
       case "young-1984":
       case "ring-lenia":
+      case "gaussian-lenia":
         this.stepRingRule();
         break;
       case "atomic-diffusion":
         this.stepPureDiffusion();
         break;
       case "ishida-2020":
-        this.stepIshidaGather();
+        if (this.preset.ishida?.stochasticWalk) {
+          this.stepIshidaStochastic();
+        } else {
+          this.stepIshidaGather();
+        }
         break;
     }
     this.stepCount++;
@@ -254,6 +314,8 @@ export class CpuHexEngine {
     const dst = this.colorsB;
     const n = width * height;
     const family = this.preset.family;
+    const cParams = this.preset.continuous ?? { bandMin: 2.0, bandMax: 3.8, divisor: 1.85 };
+    const invDiv = 1 / Math.max(cParams.divisor, 0.05);
     let changed = 0;
 
     for (let i = 0; i < n; i++) {
@@ -300,16 +362,15 @@ export class CpuHexEngine {
         }
       } else {
         const total = sr + sg + sb;
-        if (total > 2.0 && total < 3.8) {
-          r = Math.min(sr / 1.85, 1.0);
-          g = Math.min(sg / 1.85, 1.0);
-          b = Math.min(sb / 1.85, 1.0);
+        if (total > cParams.bandMin && total < cParams.bandMax) {
+          r = Math.min(sr * invDiv, 1.0);
+          g = Math.min(sg * invDiv, 1.0);
+          b = Math.min(sb * invDiv, 1.0);
         }
       }
 
       const i4 = i * 4;
       if (
-        Math.abs(dst[i4] - r) > 1e-5 ||
         Math.abs(src[i4] - r) > 1e-5 ||
         Math.abs(src[i4 + 1] - g) > 1e-5 ||
         Math.abs(src[i4 + 2] - b) > 1e-5
@@ -336,8 +397,11 @@ export class CpuHexEngine {
     const src = this.colorsA;
     const dst = this.colorsB;
     const w2 = ring.outerWeight;
-    const isYoung = this.preset.family === "young-1984";
+    const family = this.preset.family;
     const [ar, ag, ab] = ring.activeColor ?? [1, 1, 1];
+    const bandMin = ring.bandMin ?? (family === "gaussian-lenia" ? 0.18 : 0.0);
+    const bandMax = ring.bandMax ?? (family === "gaussian-lenia" ? 0.06 : 1.0);
+    const outScale = ring.outputScale ?? (family === "gaussian-lenia" ? 0.15 : 0.5);
     let changed = 0;
 
     for (let y = 0; y < height; y++) {
@@ -346,6 +410,8 @@ export class CpuHexEngine {
       const outTab = outerTables[par];
       const inLen = inTab.length;
       const outLen = outTab.length;
+      const invInCount = 1 / Math.max(inLen / 2, 1);
+      const invOutCount = 1 / Math.max(outLen / 2, 1);
 
       for (let x = 0; x < width; x++) {
         let ir = 0, ig = 0, ib = 0;
@@ -372,7 +438,7 @@ export class CpuHexEngine {
         const i4 = i * 4;
         let nr = 0, ng = 0, nb = 0;
 
-        if (isYoung) {
+        if (family === "young-1984") {
           const s = ir + or * w2;
           if (s > 0) {
             nr = ar;
@@ -387,14 +453,32 @@ export class CpuHexEngine {
             ng = src[i4 + 1];
             nb = src[i4 + 2];
           }
+        } else if (family === "gaussian-lenia") {
+          const sigma = Math.max(bandMax, 0.005);
+          const ur = ir * invInCount + or * invOutCount * w2;
+          const ug = ig * invInCount + og * invOutCount * w2;
+          const ub = ib * invInCount + ob * invOutCount * w2;
+          const dr = (ur - bandMin) / sigma;
+          const dg = (ug - bandMin) / sigma;
+          const db = (ub - bandMin) / sigma;
+          const gr = 2 * Math.exp(-0.5 * dr * dr) - 1;
+          const gg = 2 * Math.exp(-0.5 * dg * dg) - 1;
+          const gb = 2 * Math.exp(-0.5 * db * db) - 1;
+          nr = Math.max(0, Math.min(1, src[i4] + outScale * gr));
+          ng = Math.max(0, Math.min(1, src[i4 + 1] + outScale * gg));
+          nb = Math.max(0, Math.min(1, src[i4 + 2] + outScale * gb));
         } else {
           const cr = ir + or * w2;
           const cg = ig + og * w2;
           const cb = ib + ob * w2;
-          if (cr > 0 && cr < 1 && cg > 0 && cg < 1 && cb > 0 && cb < 1) {
-            nr = Math.min(cr * 0.5, 1.0);
-            ng = Math.min(cg * 0.5, 1.0);
-            nb = Math.min(cb * 0.5, 1.0);
+          if (
+            cr > bandMin && cr < bandMax &&
+            cg > bandMin && cg < bandMax &&
+            cb > bandMin && cb < bandMax
+          ) {
+            nr = Math.max(0, Math.min(1, cr * outScale));
+            ng = Math.max(0, Math.min(1, cg * outScale));
+            nb = Math.max(0, Math.min(1, cb * outScale));
           }
         }
 
@@ -454,10 +538,6 @@ export class CpuHexEngine {
     this.lastChangedCells = changed;
   }
 
-  /**
-   * Zero-allocation streaming-gather Ishida (2020) implementation.
-   * Exact mathematical counterpart to `src/shaders/ishida_gather.wgsl`.
-   */
   private stepIshidaGather(): void {
     const p: IshidaParams = this.preset.ishida!;
     const { width, height, neighborTable, lowerAcc, totalAcc } = this;
@@ -472,14 +552,12 @@ export class CpuHexEngine {
     const sIn = this.stateA;
     const sOut = this.stateB;
 
-    // Pass 1: Seed bin 0 from active cells and clear accumulators
     for (let i = 0; i < n; i++) {
       bIn[i] = sIn[i] > 0 ? p.initTokens : 0;
       lowerAcc[i] = 0;
       totalAcc[i] = 0;
     }
 
-    // Pass 2: Stream B - 1 gather diffusion steps
     for (let t = 0; t < p.binSize - 1; t++) {
       const isLower = t < halfBins;
       for (let i = 0; i < n; i++) {
@@ -504,30 +582,93 @@ export class CpuHexEngine {
         if (diffused < threshold) diffused = 0;
         bOut[i] = diffused;
       }
-      // Swap ping-pong token wave buffers
       const tmp = bIn;
       bIn = bOut;
       bOut = tmp;
     }
 
-    // Pass 3: Fold final bin (B - 1), apply morphogenesis threshold, write colors
+    this.applyIshidaTransition(sIn, sOut, bIn, bOut, p);
+  }
+
+  /**
+   * Optional stochastic-walk Ishida comparison mode reproducing the random-walk
+   * token clumping from commits `ff31916` / `455acd9` without the GC/fill bugs.
+   */
+  private stepIshidaStochastic(): void {
+    const p: IshidaParams = this.preset.ishida!;
+    const { width, height, neighborTable, lowerAcc, totalAcc } = this;
+    const n = width * height;
+    const halfBins = Math.floor(p.binSize / 2);
+    const threshold = p.initTokens * p.removalRate;
+    const resRate = p.residualRate;
+    const shareFrac = (1.0 - resRate) / 7.0;
+
+    let bIn = this.binA;
+    let bOut = this.binB;
+    const sIn = this.stateA;
+    const sOut = this.stateB;
+
+    for (let i = 0; i < n; i++) {
+      bIn[i] = sIn[i] > 0 ? p.initTokens : 0;
+      lowerAcc[i] = 0;
+      totalAcc[i] = 0;
+    }
+
+    for (let t = 0; t < p.binSize - 1; t++) {
+      const isLower = t < halfBins;
+      bOut.fill(0);
+      for (let i = 0; i < n; i++) {
+        const val = bIn[i];
+        if (val <= 0) continue;
+
+        let res = val * resRate;
+        if (res < threshold) res = 0;
+        totalAcc[i] += res;
+        if (isLower) lowerAcc[i] += res;
+
+        const chunk = val * shareFrac;
+        bOut[i] += chunk;
+        // 6 stochastic neighbor hops (clumps tokens along random walks like ff31916/455acd9)
+        let cur = i;
+        for (let k = 0; k < 6; k++) {
+          const dir = Math.floor(this.paintRng() * 6);
+          cur = neighborTable[cur * 6 + dir];
+          bOut[cur] += chunk;
+        }
+      }
+      for (let i = 0; i < n; i++) {
+        if (bOut[i] < threshold) bOut[i] = 0;
+      }
+      const tmp = bIn;
+      bIn = bOut;
+      bOut = tmp;
+    }
+
+    this.applyIshidaTransition(sIn, sOut, bIn, bOut, p);
+  }
+
+  private applyIshidaTransition(
+    sIn: Uint32Array,
+    sOut: Uint32Array,
+    bIn: Float32Array,
+    bOut: Float32Array,
+    p: IshidaParams,
+  ): void {
+    const n = this.width * this.height;
     const colors = this.colorsA;
     const morph = p.morphogenesis;
     const glowNorm = 1 / Math.max(p.initTokens * 0.6, 1.0);
     let changed = 0;
 
     for (let i = 0; i < n; i++) {
-      const lower = lowerAcc[i];
-      const total = totalAcc[i] + bIn[i];
+      const lower = this.lowerAcc[i];
+      const total = this.totalAcc[i] + bIn[i];
       const cutoff = total * morph;
 
       const prev = sIn[i];
       let next = prev;
-      if (lower > cutoff) {
-        next = 1;
-      } else if (lower < cutoff) {
-        next = 0;
-      }
+      if (lower > cutoff) next = 1;
+      else if (lower < cutoff) next = 0;
       if (next !== prev) changed++;
       sOut[i] = next;
 

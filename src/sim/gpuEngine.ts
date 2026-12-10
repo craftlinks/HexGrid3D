@@ -1,23 +1,25 @@
 /**
- * Refactored WebGPU HexGrid3D engine.
- *
- * Key optimizations over the original src/index.ts:
- *   1. Canvas sized to actual DPR-scaled viewport on resize only (fixes 16384x16384/frame bug)
- *   2. Exact ceil(W/16) x ceil(H/16) compute dispatch with bounds guards (fixes 16x over-dispatch)
- *   3. 3-vertex fullscreen analytic hex shader (eliminates 4.7M vertices + offset buffer)
- *   4. Workgroup shared-memory tiled CA/Young/Lenia kernel (~65x less VRAM traffic at r=10)
- *   5. Zero-atomic streaming gather Ishida (2020) kernel running fully on GPU (12.5x less memory)
- *   6. Renders the freshly computed buffer on every tick (fixes 1-frame ping-pong lag)
+ * Refactored WebGPU HexGrid3D engine with:
+ *   - 3-vertex fullscreen analytic hex renderer + GPU hover kernel/brush overlay
+ *   - 16x16 shared-memory tiled CA / Young (1984) / Ring-Lenia / Gaussian-Lenia compute
+ *   - Zero-atomic streaming-gather Ishida (2020) & isotropic hex diffusion compute
+ *   - Direct interactive hex brush painting & clear onto GPU buffers
  */
 
+import { axialDeltaToOffsetDelta, buildSpiralOffsets, wrap } from "../hex/coords";
 import type { ExperimentPreset } from "../presets";
-import { createInitialGrid } from "./cpuEngine";
+import { createInitialGrid, createRng } from "./cpuEngine";
 
 export interface ViewState {
   panX: number;
   panY: number;
   zoom: number;
   borderWidth: number;
+  hoverCol: number;
+  hoverRow: number;
+  showKernelOverlay: boolean;
+  showBrushFootprint: boolean;
+  brushRadius: number;
 }
 
 const RULE_ID_MAP: Record<string, number> = {
@@ -26,7 +28,30 @@ const RULE_ID_MAP: Record<string, number> = {
   "continuous-ca": 2,
   "young-1984": 3,
   "ring-lenia": 4,
+  "gaussian-lenia": 5,
 };
+
+export function getKernelRingBounds(preset: ExperimentPreset): {
+  innerMin: number;
+  innerMax: number;
+  outerMin: number;
+  outerMax: number;
+} {
+  if (preset.ring) {
+    return {
+      innerMin: preset.ring.innerMin,
+      innerMax: preset.ring.innerMax,
+      outerMin: preset.ring.outerMin,
+      outerMax: preset.ring.outerMax,
+    };
+  }
+  if (preset.family === "ishida-2020") {
+    const half = Math.floor((preset.ishida?.binSize ?? 24) / 2);
+    return { innerMin: 1, innerMax: Math.min(half, 10), outerMin: Math.min(half + 1, 10), outerMax: 0 };
+  }
+  // 1-ring CAs and pure diffusion
+  return { innerMin: 1, innerMax: 1, outerMin: 0, outerMax: 0 };
+}
 
 export class GpuHexEngine {
   private device: GPUDevice;
@@ -45,7 +70,6 @@ export class GpuHexEngine {
   private ishidaLowerUniformBuf: GPUBuffer;
   private ishidaUpperUniformBuf: GPUBuffer;
 
-  // Grid-dependent buffers
   private colorsA!: GPUBuffer;
   private colorsB!: GPUBuffer;
   private stateA!: GPUBuffer;
@@ -54,7 +78,6 @@ export class GpuHexEngine {
   private binB!: GPUBuffer;
   private accumBuf!: GPUBuffer;
 
-  // Bind groups
   private renderBG_A!: GPUBindGroup;
   private renderBG_B!: GPUBindGroup;
   private caBG_AB!: GPUBindGroup;
@@ -78,8 +101,11 @@ export class GpuHexEngine {
   preset!: ExperimentPreset;
   stepCount = 0;
 
-  // 0 => active buffer is A, 1 => active buffer is B
   private activeSlot: 0 | 1 = 0;
+  private paintRng = createRng(2026);
+  private singleColorScratch = new Float32Array(4);
+  private singleU32Scratch = new Uint32Array(1);
+  private singleF32Scratch = new Float32Array(1);
 
   private constructor(
     device: GPUDevice,
@@ -140,13 +166,13 @@ export class GpuHexEngine {
 
     this.renderUniformBuf = device.createBuffer({
       label: "render_uniforms",
-      size: 32,
+      size: 64,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
     this.simUniformBuf = device.createBuffer({
       label: "ca_sim_uniforms",
-      size: 48,
+      size: 64,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
@@ -192,7 +218,6 @@ export class GpuHexEngine {
     this.preset = structuredClone(preset);
     const nextW = width ?? preset.defaultGrid[0];
     const nextH = height ?? preset.defaultGrid[1];
-    // Enforce even height for seamless even-r toroidal wrap
     const safeH = nextH % 2 === 0 ? nextH : nextH + 1;
 
     const needsRealloc = !this.colorsA || nextW !== this.width || safeH !== this.height;
@@ -214,6 +239,92 @@ export class GpuHexEngine {
     this.activeSlot = 0;
     this.stepCount = 0;
     this.uploadSimUniforms();
+  }
+
+  clear(): void {
+    const n = this.width * this.height;
+    const zerosColor = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) zerosColor[i * 4 + 3] = 1.0;
+    const zerosU32 = new Uint32Array(n);
+    const zerosF32 = new Float32Array(n);
+
+    this.device.queue.writeBuffer(this.colorsA, 0, zerosColor);
+    this.device.queue.writeBuffer(this.colorsB, 0, zerosColor);
+    this.device.queue.writeBuffer(this.stateA, 0, zerosU32);
+    this.device.queue.writeBuffer(this.stateB, 0, zerosU32);
+    this.device.queue.writeBuffer(this.binA, 0, zerosF32);
+    this.device.queue.writeBuffer(this.binB, 0, zerosF32);
+    this.activeSlot = 0;
+    this.stepCount = 0;
+  }
+
+  /** Paint or erase a hex disk directly into the active GPU state/color buffers. */
+  paintHex(cx: number, cy: number, radius: number, erase: boolean): void {
+    const offsets = buildSpiralOffsets(0, Math.max(0, Math.min(radius, 8)));
+    const par = (cy & 1) as 0 | 1;
+    const initTok = this.preset.ishida?.initTokens ?? 10000;
+    const activeCol = this.preset.ring?.activeColor ?? [0.95, 0.97, 1.0];
+    const isRgbContinuous =
+      this.preset.family === "ring-lenia" ||
+      this.preset.family === "gaussian-lenia" ||
+      this.preset.family === "continuous-ca";
+
+    const colorTarget =
+      this.preset.family === "ishida-2020" || this.preset.family === "atomic-diffusion"
+        ? this.colorsA
+        : this.activeSlot === 0
+          ? this.colorsA
+          : this.colorsB;
+    const stateTarget = this.activeSlot === 0 ? this.stateA : this.stateB;
+    const binTarget = this.activeSlot === 0 ? this.binA : this.binB;
+
+    for (const { dq, dr } of offsets) {
+      const [dx, dy] = axialDeltaToOffsetDelta(dq, dr, par);
+      const nx = wrap(cx + dx, this.width);
+      const ny = wrap(cy + dy, this.height);
+      const idx = ny * this.width + nx;
+
+      if (erase) {
+        this.singleColorScratch[0] = 0;
+        this.singleColorScratch[1] = 0;
+        this.singleColorScratch[2] = 0;
+        this.singleColorScratch[3] = 1;
+        this.singleU32Scratch[0] = 0;
+        this.singleF32Scratch[0] = 0;
+      } else {
+        if (this.preset.family === "first-ca" || this.preset.family === "rgb-ca") {
+          this.singleColorScratch[0] = 1.0;
+          this.singleColorScratch[1] = 0.0;
+          this.singleColorScratch[2] = 0.0;
+        } else if (isRgbContinuous) {
+          this.singleColorScratch[0] = 0.25 + this.paintRng() * 0.55;
+          this.singleColorScratch[1] = 0.25 + this.paintRng() * 0.55;
+          this.singleColorScratch[2] = 0.25 + this.paintRng() * 0.55;
+        } else {
+          this.singleColorScratch[0] = activeCol[0];
+          this.singleColorScratch[1] = activeCol[1];
+          this.singleColorScratch[2] = activeCol[2];
+        }
+        this.singleColorScratch[3] = 1;
+        this.singleU32Scratch[0] = 1;
+        this.singleF32Scratch[0] = initTok;
+      }
+
+      this.device.queue.writeBuffer(colorTarget, idx * 16, this.singleColorScratch);
+      this.device.queue.writeBuffer(stateTarget, idx * 4, this.singleU32Scratch);
+      this.device.queue.writeBuffer(binTarget, idx * 4, this.singleF32Scratch);
+    }
+  }
+
+  /** Upload a full RGBA color buffer (used when CPU stochastic Ishida mode renders via GPU hex shader). */
+  uploadColors(rgba: Float32Array): void {
+    const target =
+      this.preset.family === "ishida-2020" || this.preset.family === "atomic-diffusion"
+        ? this.colorsA
+        : this.activeSlot === 0
+          ? this.colorsA
+          : this.colorsB;
+    this.device.queue.writeBuffer(target, 0, rgba);
   }
 
   private allocateGridBuffers(): void {
@@ -387,7 +498,22 @@ export class GpuHexEngine {
       activeColor: [1, 1, 1],
     };
     const [ar, ag, abColor] = ring.activeColor ?? [1, 1, 1];
-    const ab = new ArrayBuffer(48);
+    const cParams = this.preset.continuous ?? { bandMin: 2.0, bandMax: 3.8, divisor: 1.85 };
+
+    let bandMin = ring.bandMin ?? 0.0;
+    let bandMax = ring.bandMax ?? 1.0;
+    let outputScale = ring.outputScale ?? 0.5;
+    if (this.preset.family === "continuous-ca") {
+      bandMin = cParams.bandMin;
+      bandMax = cParams.bandMax;
+      outputScale = 1 / Math.max(cParams.divisor, 0.05);
+    } else if (this.preset.family === "gaussian-lenia") {
+      bandMin = ring.bandMin ?? 0.18;
+      bandMax = ring.bandMax ?? 0.06;
+      outputScale = ring.outputScale ?? 0.15;
+    }
+
+    const ab = new ArrayBuffer(64);
     const u32 = new Uint32Array(ab);
     const i32 = new Int32Array(ab);
     const f32 = new Float32Array(ab);
@@ -402,7 +528,11 @@ export class GpuHexEngine {
     f32[8] = ar;
     f32[9] = ag;
     f32[10] = abColor;
-    f32[11] = 0;
+    f32[11] = bandMin;
+    f32[12] = bandMax;
+    f32[13] = outputScale;
+    f32[14] = 0;
+    f32[15] = 0;
     this.device.queue.writeBuffer(this.simUniformBuf, 0, ab);
   }
 
@@ -416,14 +546,12 @@ export class GpuHexEngine {
         const binSize = this.preset.ishida?.binSize ?? 24;
         const halfBins = Math.floor(binSize / 2);
 
-        // Pass 1: Seed bin 0 & zero accumulators
         const pInit = encoder.beginComputePass();
         pInit.setPipeline(this.ishidaInitPipeline);
         pInit.setBindGroup(0, this.activeSlot === 0 ? this.ishidaInitBG_A : this.ishidaInitBG_B);
         pInit.dispatchWorkgroups(wgX, wgY);
         pInit.end();
 
-        // Pass 2: Stream B - 1 gather diffusion sub-steps in one command buffer
         let curBinIsA = true;
         for (let t = 0; t < binSize - 1; t++) {
           const isLower = t < halfBins;
@@ -442,7 +570,6 @@ export class GpuHexEngine {
           curBinIsA = !curBinIsA;
         }
 
-        // Pass 3: Morphogenesis transition & color write to colorsA
         const pTrans = encoder.beginComputePass();
         pTrans.setPipeline(this.ishidaTransitionPipeline);
         const transBG =
@@ -480,8 +607,12 @@ export class GpuHexEngine {
   }
 
   render(canvasWidth: number, canvasHeight: number, view: ViewState): void {
-    const ab = new ArrayBuffer(32);
+    const k = getKernelRingBounds(this.preset);
+    const flags = (view.showKernelOverlay ? 1 : 0) | (view.showBrushFootprint ? 2 : 0);
+
+    const ab = new ArrayBuffer(64);
     const u32 = new Uint32Array(ab);
+    const i32 = new Int32Array(ab);
     const f32 = new Float32Array(ab);
     u32[0] = this.width;
     u32[1] = this.height;
@@ -491,6 +622,14 @@ export class GpuHexEngine {
     f32[5] = view.panY;
     f32[6] = view.zoom;
     f32[7] = view.borderWidth;
+    i32[8] = view.hoverCol;
+    i32[9] = view.hoverRow;
+    i32[10] = k.innerMin;
+    i32[11] = k.innerMax;
+    i32[12] = k.outerMin;
+    i32[13] = k.outerMax;
+    i32[14] = view.brushRadius;
+    u32[15] = flags;
     this.device.queue.writeBuffer(this.renderUniformBuf, 0, ab);
 
     const encoder = this.device.createCommandEncoder({ label: "hex_render_encoder" });
@@ -498,14 +637,13 @@ export class GpuHexEngine {
       colorAttachments: [
         {
           view: this.context.getCurrentTexture().createView(),
-          clearValue: [0.04, 0.045, 0.06, 1.0],
+          clearValue: [0.035, 0.04, 0.055, 1.0],
           loadOp: "clear",
           storeOp: "store",
         },
       ],
     });
 
-    // Ishida & pure diffusion always write render colors to colorsA; CA ping-pongs A/B
     const useA =
       this.preset.family === "ishida-2020" ||
       this.preset.family === "atomic-diffusion" ||

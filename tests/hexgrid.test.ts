@@ -6,10 +6,12 @@ import {
   buildSpiralOffsets,
   EVEN_R_NEIGHBORS,
   offsetToAxial,
+  uvToHexOffset,
   wrap,
   wrapIndex,
 } from "../src/hex/coords";
 import { EXPERIMENT_PRESETS, getPresetById } from "../src/presets";
+import { decodeSharedConfig, encodeSharedConfig } from "../src/share";
 import { CpuHexEngine } from "../src/sim/cpuEngine";
 
 describe("even-r hex coordinates", () => {
@@ -40,7 +42,7 @@ describe("even-r hex coordinates", () => {
 
   test("hex spiral counts match 3*R*(R+1) and halo fits within [-R, R]", () => {
     const r10 = buildSpiralOffsets(1, 10);
-    expect(r10.length).toBe(3 * 10 * 11); // 330 cells
+    expect(r10.length).toBe(3 * 10 * 11);
     for (const par of [0, 1] as const) {
       for (const { dq, dr } of r10) {
         const [dx, dy] = axialDeltaToOffsetDelta(dq, dr, par);
@@ -56,9 +58,17 @@ describe("even-r hex coordinates", () => {
     expect(wrap(100, 100)).toBe(0);
     expect(wrapIndex(-1, -1, 100, 100)).toBe(99 * 100 + 99);
   });
+
+  test("uvToHexOffset maps viewport center to center hex and outside to null", () => {
+    const center = uvToHexOffset(0.5, 0.5, 100, 100, 1000, 1000, 0, 0, 1.0);
+    expect(center).not.toBeNull();
+    expect(Math.abs(center!.x - 50)).toBeLessThanOrEqual(1);
+    expect(Math.abs(center!.y - 50)).toBeLessThanOrEqual(1);
+    expect(uvToHexOffset(-0.5, 0.5, 100, 100, 1000, 1000, 0, 0, 1.0)).toBeNull();
+  });
 });
 
-describe("simulation invariants", () => {
+describe("simulation invariants & showcase features", () => {
   test("pure hex diffusion conserves total token mass and preserves 6-fold symmetry", () => {
     const preset = { ...getPresetById("atomic-diffusion"), initMode: "center-1" as const };
     const engine = new CpuHexEngine(preset, 32, 32);
@@ -70,7 +80,6 @@ describe("simulation invariants", () => {
     const afterMass = engine.getMetrics().totalMass;
     expect(Math.abs(afterMass - initialMass) / initialMass).toBeLessThan(1e-5);
 
-    // All 6 immediate neighbors of center (16, 16) must have identical token density
     const tokens = engine.getTokens();
     const cx = 16;
     const cy = 16;
@@ -108,7 +117,31 @@ describe("simulation invariants", () => {
     }
   });
 
-  test("all presets execute deterministically without NaN or out-of-range values", () => {
+  test("paintHex and clear modify exact hex disks (1 + 3*R*(R+1) cells)", () => {
+    const engine = new CpuHexEngine(getPresetById("young-1984-v3"), 40, 40);
+    engine.clear();
+    expect(engine.getMetrics().activeCells).toBe(0);
+
+    engine.paintHex(20, 20, 2, false);
+    expect(engine.getMetrics().activeCells).toBe(1 + 3 * 2 * 3); // 19 hexes
+
+    engine.paintHex(20, 20, 1, true);
+    expect(engine.getMetrics().activeCells).toBe(19 - 7); // 12 outer ring hexes left
+  });
+
+  test("URL hash share config roundtrips tweaked parameters accurately", () => {
+    const preset = structuredClone(getPresetById("young-1984-v3"));
+    preset.ring!.outerWeight = -0.19;
+    preset.ring!.innerMax = 3;
+    const hash = `#cfg=${encodeSharedConfig({ presetId: preset.id, gridDim: 256, preset })}`;
+    const decoded = decodeSharedConfig(hash);
+    expect(decoded).not.toBeNull();
+    expect(decoded!.gridDim).toBe(256);
+    expect(decoded!.preset.ring!.outerWeight).toBeCloseTo(-0.19, 5);
+    expect(decoded!.preset.ring!.innerMax).toBe(3);
+  });
+
+  test("all 17 presets execute deterministically without NaN or out-of-range values", () => {
     for (const preset of EXPERIMENT_PRESETS) {
       const a = new CpuHexEngine(preset, 32, 32);
       const b = new CpuHexEngine(preset, 32, 32);

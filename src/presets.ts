@@ -1,6 +1,7 @@
 /**
  * Complete catalog of original HexGrid3D experiments recovered from git history
- * (commits ee16673 through fb05e68, Feb 21 – Mar 13, 2024).
+ * (commits ee16673 through fb05e68, Feb 21 – Mar 13, 2024), plus a smooth
+ * Gaussian Hex-Lenia extension sharing the exact same tiled hex kernel.
  */
 
 export type RuleFamily =
@@ -9,6 +10,7 @@ export type RuleFamily =
   | "continuous-ca"
   | "young-1984"
   | "ring-lenia"
+  | "gaussian-lenia"
   | "atomic-diffusion"
   | "ishida-2020";
 
@@ -28,6 +30,12 @@ export interface BasePreset {
   recommendedSteps: number;
 }
 
+export interface ContinuousParams {
+  bandMin: number;
+  bandMax: number;
+  divisor: number;
+}
+
 export interface RingRuleParams {
   innerMin: number;
   innerMax: number;
@@ -36,6 +44,10 @@ export interface RingRuleParams {
   outerWeight: number;
   /** Output RGB for active Young 1984 cells (1,0,0 in 80ab788; 1,1,1 in 6b3d7ed/9d1579e). */
   activeColor?: [number, number, number];
+  /** Alive band / Gaussian growth params (Ring-Lenia: [bandMin, bandMax, outputScale]; Gaussian: [mu, sigma, dt]). */
+  bandMin?: number;
+  bandMax?: number;
+  outputScale?: number;
 }
 
 export interface IshidaParams {
@@ -44,9 +56,12 @@ export interface IshidaParams {
   removalRate: number;
   initTokens: number;
   morphogenesis: number;
+  /** Optional comparison toggle: reproduce the original biased random-walk scatter from ff31916/455acd9. */
+  stochasticWalk?: boolean;
 }
 
 export type ExperimentPreset = BasePreset & {
+  continuous?: ContinuousParams;
   ring?: RingRuleParams;
   ishida?: IshidaParams;
 };
@@ -92,6 +107,11 @@ export const EXPERIMENT_PRESETS: readonly ExperimentPreset[] = [
     initDensity: 0.25,
     seed: 42,
     recommendedSteps: 40,
+    continuous: {
+      bandMin: 2.0,
+      bandMax: 3.8,
+      divisor: 1.85,
+    },
   },
 
   // ── Phase 2B: Young (1984) Local Activator–Inhibitor Morphogenesis ────
@@ -182,6 +202,9 @@ export const EXPERIMENT_PRESETS: readonly ExperimentPreset[] = [
       outerMin: 3,
       outerMax: 5,
       outerWeight: -0.9,
+      bandMin: 0.0,
+      bandMax: 1.0,
+      outputScale: 0.5,
     },
   },
   {
@@ -203,6 +226,9 @@ export const EXPERIMENT_PRESETS: readonly ExperimentPreset[] = [
       outerMin: 2,
       outerMax: 2,
       outerWeight: -1.0,
+      bandMin: 0.0,
+      bandMax: 1.0,
+      outputScale: 0.5,
     },
   },
   {
@@ -224,6 +250,9 @@ export const EXPERIMENT_PRESETS: readonly ExperimentPreset[] = [
       outerMin: 3,
       outerMax: 5,
       outerWeight: -0.33,
+      bandMin: 0.0,
+      bandMax: 1.0,
+      outputScale: 0.5,
     },
   },
   {
@@ -245,6 +274,9 @@ export const EXPERIMENT_PRESETS: readonly ExperimentPreset[] = [
       outerMin: 3,
       outerMax: 6,
       outerWeight: -0.1,
+      bandMin: 0.0,
+      bandMax: 1.0,
+      outputScale: 0.5,
     },
   },
   {
@@ -266,6 +298,33 @@ export const EXPERIMENT_PRESETS: readonly ExperimentPreset[] = [
       outerMin: 4,
       outerMax: 5,
       outerWeight: -1.1,
+      bandMin: 0.0,
+      bandMax: 1.0,
+      outputScale: 0.5,
+    },
+  },
+  {
+    id: "smooth-hex-lenia",
+    name: "Smooth Hex-Lenia (Gaussian Bell Extension)",
+    commit: "refactor",
+    date: "2026-12-10",
+    family: "gaussian-lenia",
+    description:
+      "Continuous smooth Hex-Lenia using normalized inner/outer hex ring averages and a Gaussian growth bell 2·exp(−((u−μ)/σ)²/2)−1.",
+    defaultGrid: [128, 128],
+    initMode: "sparse-rgb",
+    initDensity: 0.22,
+    seed: 99,
+    recommendedSteps: 60,
+    ring: {
+      innerMin: 1,
+      innerMax: 3,
+      outerMin: 4,
+      outerMax: 7,
+      outerWeight: -0.35,
+      bandMin: 0.18, // mu
+      bandMax: 0.06, // sigma
+      outputScale: 0.15, // dt
     },
   },
 
@@ -301,6 +360,7 @@ export const EXPERIMENT_PRESETS: readonly ExperimentPreset[] = [
       removalRate: 0.008,
       initTokens: 10000,
       morphogenesis: 0.6,
+      stochasticWalk: false,
     },
   },
   {
@@ -310,7 +370,7 @@ export const EXPERIMENT_PRESETS: readonly ExperimentPreset[] = [
     date: "2024-03-06",
     family: "ishida-2020",
     description:
-      "Higher morphogenesis threshold and removal rate (residual=0.04, removal=0.022, m=0.80) favoring tighter, spot-like structures.",
+      "Higher morphogenesis threshold and removal rate (residual=0.04, removal=0.022, m=0.80). Toggle Stochastic Walk to compare against original ff31916 behavior.",
     defaultGrid: [100, 100],
     initMode: "center-2x2",
     seed: 1,
@@ -321,6 +381,7 @@ export const EXPERIMENT_PRESETS: readonly ExperimentPreset[] = [
       removalRate: 0.022,
       initTokens: 10000,
       morphogenesis: 0.8,
+      stochasticWalk: false,
     },
   },
   {
@@ -330,7 +391,7 @@ export const EXPERIMENT_PRESETS: readonly ExperimentPreset[] = [
     date: "2024-03-06",
     family: "ishida-2020",
     description:
-      "Higher residual retention and m=0.90 (residual=0.08, removal=0.006, N=1000, m=0.90).",
+      "Higher residual retention and m=0.90 (residual=0.08, removal=0.006, N=1000, m=0.90). Toggle Stochastic Walk to compare against original 455acd9.",
     defaultGrid: [100, 100],
     initMode: "center-2x2",
     seed: 1,
@@ -341,6 +402,7 @@ export const EXPERIMENT_PRESETS: readonly ExperimentPreset[] = [
       removalRate: 0.006,
       initTokens: 1000,
       morphogenesis: 0.9,
+      stochasticWalk: false,
     },
   },
   {
@@ -361,6 +423,7 @@ export const EXPERIMENT_PRESETS: readonly ExperimentPreset[] = [
       removalRate: 0.008,
       initTokens: 1000,
       morphogenesis: 0.2,
+      stochasticWalk: false,
     },
   },
 ];

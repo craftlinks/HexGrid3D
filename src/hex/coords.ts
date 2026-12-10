@@ -9,6 +9,9 @@
  * (such as 100x100 for Ishida 2020) wrap cleanly without unsigned underflow.
  */
 
+export const SQRT3 = Math.sqrt(3);
+export const INV_SQRT3 = 1 / SQRT3;
+
 export interface AxialCoord {
   q: number;
   r: number;
@@ -134,4 +137,61 @@ export function buildParityOffsetTable(
     oddTable[i * 2 + 1] = ody;
   }
   return [evenTable, oddTable];
+}
+
+/**
+ * Map a normalized canvas position `(u, v)` in [0, 1]x[0, 1] (where v=0 is bottom,
+ * matching WebGPU clip space) to an exact even-r hex cell `(x, y)` or `null` if outside.
+ * Matches `src/shaders/hex_render.wgsl` 1:1.
+ */
+export function uvToHexOffset(
+  u: number,
+  v: number,
+  gridWidth: number,
+  gridHeight: number,
+  canvasWidth: number,
+  canvasHeight: number,
+  panX: number,
+  panY: number,
+  zoom: number,
+): OffsetCoord | null {
+  const worldW = (gridWidth + 0.5) * SQRT3;
+  const worldH = gridHeight * 1.5 + 0.5;
+  const scale =
+    Math.max(worldW / Math.max(canvasWidth, 1), worldH / Math.max(canvasHeight, 1)) /
+    Math.max(zoom, 0.05);
+
+  const pxCentered = (u - 0.5) * canvasWidth;
+  const pyCentered = (v - 0.5) * canvasHeight;
+
+  const wx = pxCentered * scale + worldW * 0.5 - panX;
+  const wy = pyCentered * scale + worldH * 0.5 - panY;
+
+  const sx = wx - 0.5 * SQRT3;
+  const sy = wy - 1.0;
+
+  const qf = INV_SQRT3 * sx - (1 / 3) * sy;
+  const rf = (2 / 3) * sy;
+  const sf = -qf - rf;
+
+  let rq = Math.round(qf);
+  let rr = Math.round(rf);
+  const rs = Math.round(sf);
+
+  const dq = Math.abs(rq - qf);
+  const dr = Math.abs(rr - rf);
+  const ds = Math.abs(rs - sf);
+
+  if (dq > dr && dq > ds) {
+    rq = -rr - rs;
+  } else if (dr > ds) {
+    rr = -rq - rs;
+  }
+
+  const row = rr | 0;
+  const col = (rq | 0) + ((row + (row & 1)) >> 1);
+  if (col < 0 || col >= gridWidth || row < 0 || row >= gridHeight) {
+    return null;
+  }
+  return { x: col, y: row };
 }
