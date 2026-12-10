@@ -19,6 +19,7 @@ export function encodeSharedConfig(cfg: SharedConfig): string {
     d: cfg.preset.initDensity,
     s: cfg.preset.seed,
     c: cfg.preset.continuous,
+    dc: cfg.preset.discrete,
     r: cfg.preset.ring,
     i: cfg.preset.ishida,
   };
@@ -51,6 +52,9 @@ export function decodeSharedConfig(hash: string): SharedConfig | null {
     if (typeof parsed.s === "number") base.seed = parsed.s;
     if (parsed.c && typeof parsed.c === "object") {
       base.continuous = { ...base.continuous!, ...(parsed.c as Record<string, number>) };
+    }
+    if (parsed.dc && typeof parsed.dc === "object") {
+      base.discrete = { ...base.discrete, ...(parsed.dc as Record<string, number>) };
     }
     if (parsed.r && typeof parsed.r === "object") {
       base.ring = { ...base.ring!, ...(parsed.r as Record<string, unknown>) };

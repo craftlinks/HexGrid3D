@@ -71,6 +71,7 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 9px;
+  min-width: 0;
   padding: 10px 11px;
   background: #141824;
   border: 1px solid #22283a;
@@ -95,6 +96,7 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
   font-size: 0.8rem;
   color: #bcc5da;
 }
@@ -117,6 +119,14 @@ select, button {
   border-radius: 6px;
   padding: 6px 9px;
   font-size: 0.8rem;
+  min-width: 0;
+}
+
+select {
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 select:focus, button:focus {
@@ -157,14 +167,19 @@ button.primary:hover {
 
 .row {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 8px;
 }
 
 .buttons {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 6px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.buttons button {
+  padding: 6px 4px;
+  font-size: 0.76rem;
 }
 
 .tool-row {
@@ -183,6 +198,42 @@ button.primary:hover {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.bitmask-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bitmask-label {
+  font-size: 0.76rem;
+  color: #aeb8cf;
+  white-space: nowrap;
+}
+
+.bitmask-pills {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 3px;
+}
+
+.bit-pill {
+  padding: 3px 0;
+  min-width: 24px;
+  font-size: 0.72rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: #141926;
+  border: 1px solid #28324a;
+  color: #7c88a4;
+  border-radius: 5px;
+}
+
+.bit-pill.active {
+  background: #1e4273;
+  border-color: #4f9cff;
+  color: #e6f2ff;
 }
 
 .empty-note {

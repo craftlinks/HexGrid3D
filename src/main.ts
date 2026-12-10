@@ -105,8 +105,18 @@ function renderCpuToCanvas(
 
 const PRESET_GROUPS: { label: string; families: string[] }[] = [
   { label: "Phase 2A · Early Hex Cellular Automata", families: ["first-ca", "rgb-ca", "continuous-ca"] },
-  { label: "Phase 2B · Young (1984) Morphogenesis", families: ["young-1984"] },
-  { label: "Phase 2C · Hex Ring-Lenia & Smooth Lenia", families: ["ring-lenia", "gaussian-lenia"] },
+  {
+    label: "1-Ring Hex CA Zoo · 10 Variations",
+    families: ["hex-life-ca", "hex-generations", "hex-cyclic", "hex-rgb-mandala"],
+  },
+  {
+    label: "Phase 2B · Young (1984) Morphogenesis",
+    families: ["young-1984", "young-aniso", "young-gradient", "young-rosettes", "young-coupled"],
+  },
+  {
+    label: "Phase 2C · Hex Ring-Lenia & Smooth Lenia",
+    families: ["ring-lenia", "gaussian-lenia", "bell-lenia", "cyclic-lenia"],
+  },
   { label: "Phase 3 · Ishida (2020) & Hex Diffusion", families: ["ishida-2020", "atomic-diffusion"] },
 ];
 
@@ -145,7 +155,13 @@ async function bootstrap(): Promise<void> {
       if (!group.families.includes(p.family)) continue;
       const opt = document.createElement("option");
       opt.value = p.id;
-      opt.textContent = `[${p.commit}] ${p.name}`;
+      opt.textContent =
+        p.commit === "ca-zoo" ||
+        p.commit === "young-zoo" ||
+        p.commit === "lenia-zoo" ||
+        p.commit === "ishida-zoo"
+          ? p.name
+          : `[${p.commit}] ${p.name}`;
       og.appendChild(opt);
     }
     presetSelect.appendChild(og);
@@ -234,7 +250,16 @@ async function bootstrap(): Promise<void> {
   };
 
   const loadCurrentPreset = (resetView = false) => {
-    descEl.textContent = `${currentPreset.date} · commit ${currentPreset.commit} — ${currentPreset.description}`;
+    descEl.textContent =
+      currentPreset.commit === "ca-zoo"
+        ? `1-ring 6-neighbor CA — ${currentPreset.description}`
+        : currentPreset.commit === "young-zoo"
+          ? `Young (1984) variation — ${currentPreset.description}`
+          : currentPreset.commit === "lenia-zoo"
+            ? `Hex-Lenia scan discovery — ${currentPreset.description}`
+            : currentPreset.commit === "ishida-zoo"
+              ? `Ishida (2020) scan discovery — ${currentPreset.description}`
+              : `${currentPreset.date} · commit ${currentPreset.commit} — ${currentPreset.description}`;
     initSelect.value = currentPreset.initMode;
     gridSelect.value = String(gridDim);
 
@@ -305,11 +330,69 @@ async function bootstrap(): Promise<void> {
       paramsContainer.appendChild(row);
     };
 
+    const addBitmaskRow = (
+      label: string,
+      mask: number,
+      onChange: (nextMask: number) => void,
+    ) => {
+      const wrapEl = document.createElement("div");
+      wrapEl.className = "bitmask-row";
+      const lbl = document.createElement("span");
+      lbl.className = "bitmask-label";
+      lbl.textContent = label;
+      const pills = document.createElement("div");
+      pills.className = "bitmask-pills";
+      let cur = mask;
+      for (let k = 0; k <= 6; k++) {
+        const bit = 1 << k;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "bit-pill" + ((cur & bit) !== 0 ? " active" : "");
+        btn.textContent = String(k);
+        btn.onclick = () => {
+          cur ^= bit;
+          btn.classList.toggle("active", (cur & bit) !== 0);
+          onChange(cur);
+          syncUniforms();
+        };
+        pills.appendChild(btn);
+      }
+      wrapEl.append(lbl, pills);
+      paramsContainer.appendChild(wrapEl);
+    };
+
     // Init density slider for sparse initializations
-    if (currentPreset.initMode === "sparse-binary" || currentPreset.initMode === "sparse-rgb") {
-      addSlider("Init Density", 0.005, 0.5, 0.005, currentPreset.initDensity ?? 0.05, (v) => {
+    if (
+      currentPreset.initMode === "sparse-binary" ||
+      currentPreset.initMode === "sparse-rgb" ||
+      currentPreset.initMode === "center-patch" ||
+      currentPreset.initMode === "coupled-random"
+    ) {
+      addSlider("Init Density", 0.005, 0.6, 0.005, currentPreset.initDensity ?? 0.05, (v) => {
         currentPreset.initDensity = v;
       });
+    }
+
+    if (currentPreset.family === "hex-life-ca") {
+      const dp = (currentPreset.discrete ??= { birthMask: 2, surviveMask: 127, colorMode: 0 });
+      addBitmaskRow("Birth (B)", dp.birthMask ?? 2, (m) => (dp.birthMask = m));
+      addBitmaskRow("Survive (S)", dp.surviveMask ?? 127, (m) => (dp.surviveMask = m));
+    }
+
+    if (currentPreset.family === "hex-generations") {
+      const dp = (currentPreset.discrete ??= { birthMask: 4, surviveMask: 2, states: 3, colorMode: 0 });
+      addBitmaskRow("Birth (B)", dp.birthMask ?? 4, (m) => (dp.birthMask = m));
+      addBitmaskRow("Survive (S)", dp.surviveMask ?? 2, (m) => (dp.surviveMask = m));
+      addSlider("Refractory States (C)", 3, 8, 1, dp.states ?? 3, (v) => (dp.states = Math.round(v)));
+    }
+
+    if (currentPreset.family === "hex-cyclic") {
+      const dp = (currentPreset.discrete ??= { states: 8, threshold: 1 });
+      addSlider("Phase States (K)", 3, 16, 1, dp.states ?? 8, (v) => {
+        dp.states = Math.round(v);
+        loadCurrentPreset(false);
+      });
+      addSlider("Threshold (T)", 1, 4, 1, dp.threshold ?? 1, (v) => (dp.threshold = Math.round(v)));
     }
 
     if (currentPreset.family === "continuous-ca") {
@@ -321,47 +404,76 @@ async function bootstrap(): Promise<void> {
 
     if (currentPreset.ring) {
       const r = currentPreset.ring;
-      addSlider("Inner Ring Min", 1, 8, 1, r.innerMin, (v) => {
-        r.innerMin = Math.min(v, r.innerMax);
-      });
-      addSlider("Inner Ring Max", 1, 9, 1, r.innerMax, (v) => {
-        r.innerMax = Math.max(v, r.innerMin);
-      });
-      addSlider("Outer Ring Min", 1, 10, 1, r.outerMin, (v) => {
-        r.outerMin = Math.min(v, r.outerMax);
-      });
-      addSlider("Outer Ring Max", 1, 10, 1, r.outerMax, (v) => {
-        r.outerMax = Math.max(v, r.outerMin);
-      });
-      addSlider("Outer Weight (w2)", -2.0, 0.2, 0.01, r.outerWeight, (v) => {
-        r.outerWeight = v;
-      });
-
-      if (currentPreset.family === "ring-lenia" || currentPreset.family === "gaussian-lenia") {
-        const isGauss = currentPreset.family === "gaussian-lenia";
-        addToggle("Smooth Gaussian Growth (Hex-Lenia)", isGauss, (checked) => {
-          currentPreset.family = checked ? "gaussian-lenia" : "ring-lenia";
-          if (checked) {
-            r.bandMin = 0.18;
-            r.bandMax = 0.06;
-            r.outputScale = 0.15;
-          } else {
-            r.bandMin = 0.0;
-            r.bandMax = 1.0;
-            r.outputScale = 0.5;
-          }
-          syncUniforms();
-          renderParamControls();
+      if (currentPreset.family === "bell-lenia") {
+        addSlider("Kernel Radius (R)", 4, 10, 1, r.innerMax, (v) => (r.innerMax = Math.round(v)));
+        addSlider("Shell Width (w)", 0.08, 0.35, 0.01, r.outerWeight, (v) => (r.outerWeight = v));
+        addSlider("Growth Mean (μ)", 0.08, 0.35, 0.002, r.bandMin ?? 0.15, (v) => (r.bandMin = v));
+        addSlider("Growth Width (σ)", 0.008, 0.06, 0.001, r.bandMax ?? 0.018, (v) => (r.bandMax = v));
+        addSlider("Time Step (dt)", 0.02, 0.25, 0.01, r.outputScale ?? 0.1, (v) => (r.outputScale = v));
+      } else if (currentPreset.family === "cyclic-lenia") {
+        addSlider("Kernel Radius (R)", 4, 10, 1, r.innerMax, (v) => (r.innerMax = Math.round(v)));
+        addSlider("Chase Strength", 0.0, 1.5, 0.05, r.outerWeight, (v) => (r.outerWeight = v));
+        addSlider("Growth Mean (μ)", 0.08, 0.4, 0.005, r.bandMin ?? 0.22, (v) => (r.bandMin = v));
+        addSlider("Growth Width (σ)", 0.015, 0.12, 0.005, r.bandMax ?? 0.055, (v) => (r.bandMax = v));
+        addSlider("Time Step (dt)", 0.02, 0.25, 0.01, r.outputScale ?? 0.11, (v) => (r.outputScale = v));
+      } else {
+        addSlider("Inner Ring Min", 1, 8, 1, r.innerMin, (v) => {
+          r.innerMin = Math.min(v, r.innerMax);
+        });
+        addSlider("Inner Ring Max", 1, 9, 1, r.innerMax, (v) => {
+          r.innerMax = Math.max(v, r.innerMin);
+        });
+        addSlider("Outer Ring Min", 1, 10, 1, r.outerMin, (v) => {
+          r.outerMin = Math.min(v, r.outerMax);
+        });
+        addSlider("Outer Ring Max", 1, 10, 1, r.outerMax, (v) => {
+          r.outerMax = Math.max(v, r.outerMin);
+        });
+        addSlider("Outer Weight (w2)", -2.0, 1.0, 0.01, r.outerWeight, (v) => {
+          r.outerWeight = v;
         });
 
-        if (isGauss) {
-          addSlider("Growth Mean (μ)", 0.02, 0.6, 0.005, r.bandMin ?? 0.18, (v) => (r.bandMin = v));
-          addSlider("Growth Width (σ)", 0.01, 0.25, 0.005, r.bandMax ?? 0.06, (v) => (r.bandMax = v));
-          addSlider("Time Step (dt)", 0.02, 0.5, 0.01, r.outputScale ?? 0.15, (v) => (r.outputScale = v));
-        } else {
-          addSlider("Alive Band Min", -0.5, 1.0, 0.02, r.bandMin ?? 0.0, (v) => (r.bandMin = v));
-          addSlider("Alive Band Max", 0.2, 3.0, 0.05, r.bandMax ?? 1.0, (v) => (r.bandMax = v));
-          addSlider("Output Scale", 0.1, 1.5, 0.05, r.outputScale ?? 0.5, (v) => (r.outputScale = v));
+        if (currentPreset.family === "young-aniso") {
+          addSlider("Anisotropy (Aspect)", 1.0, 3.0, 0.05, r.bandMin ?? 2.1, (v) => (r.bandMin = v));
+          addSlider("Stripe Angle (deg)", 0, 180, 5, Math.round(((r.bandMax ?? 0) * 180) / Math.PI), (v) => {
+            r.bandMax = (v * Math.PI) / 180;
+          });
+        } else if (currentPreset.family === "young-gradient") {
+          addSlider("Left w2", -0.45, -0.08, 0.005, r.bandMin ?? -0.32, (v) => (r.bandMin = v));
+          addSlider("Right w2", -0.45, -0.08, 0.005, r.bandMax ?? -0.155, (v) => (r.bandMax = v));
+        } else if (currentPreset.family === "young-rosettes") {
+          addSlider("Melanin Rim Strength", 0.2, 1.2, 0.05, r.bandMin ?? 0.65, (v) => (r.bandMin = v));
+        } else if (currentPreset.family === "young-coupled") {
+          addSlider("Inhibit (B → A)", 0.1, 1.0, 0.02, r.bandMin ?? 0.52, (v) => (r.bandMin = v));
+          addSlider("Activate (A → B)", 0.1, 1.0, 0.02, r.bandMax ?? 0.42, (v) => (r.bandMax = v));
+        }
+
+        if (currentPreset.family === "ring-lenia" || currentPreset.family === "gaussian-lenia") {
+          const isGauss = currentPreset.family === "gaussian-lenia";
+          addToggle("Smooth Gaussian Growth (Hex-Lenia)", isGauss, (checked) => {
+            currentPreset.family = checked ? "gaussian-lenia" : "ring-lenia";
+            if (checked) {
+              r.bandMin = 0.18;
+              r.bandMax = 0.06;
+              r.outputScale = 0.15;
+            } else {
+              r.bandMin = 0.0;
+              r.bandMax = 1.0;
+              r.outputScale = 0.5;
+            }
+            syncUniforms();
+            renderParamControls();
+          });
+
+          if (isGauss) {
+            addSlider("Growth Mean (μ)", 0.02, 0.6, 0.005, r.bandMin ?? 0.18, (v) => (r.bandMin = v));
+            addSlider("Growth Width (σ)", 0.01, 0.25, 0.005, r.bandMax ?? 0.06, (v) => (r.bandMax = v));
+            addSlider("Time Step (dt)", 0.02, 0.5, 0.01, r.outputScale ?? 0.15, (v) => (r.outputScale = v));
+          } else {
+            addSlider("Alive Band Min", -0.5, 1.0, 0.02, r.bandMin ?? 0.0, (v) => (r.bandMin = v));
+            addSlider("Alive Band Max", 0.2, 3.0, 0.05, r.bandMax ?? 1.0, (v) => (r.bandMax = v));
+            addSlider("Output Scale", 0.1, 1.5, 0.05, r.outputScale ?? 0.5, (v) => (r.outputScale = v));
+          }
         }
       }
     }
@@ -490,6 +602,30 @@ async function bootstrap(): Promise<void> {
       ip.removalRate = Number((0.004 + Math.random() * 0.012).toFixed(3));
       loadCurrentPreset(false);
       showToast("Randomized Ishida parameters!");
+    } else if (currentPreset.family === "hex-life-ca" || currentPreset.family === "hex-generations") {
+      const dp = (currentPreset.discrete ??= {});
+      let b = 0;
+      let s = 0;
+      for (let k = 1; k <= 5; k++) {
+        if (Math.random() < 0.35) b |= 1 << k;
+        if (Math.random() < 0.5) s |= 1 << k;
+      }
+      if (b === 0) b = 1 << (1 + Math.floor(Math.random() * 2));
+      dp.birthMask = b;
+      dp.surviveMask = s;
+      if (currentPreset.family === "hex-generations") {
+        dp.states = 3 + Math.floor(Math.random() * 5);
+      }
+      currentPreset.seed = Math.floor(Math.random() * 100000);
+      loadCurrentPreset(false);
+      showToast("Randomized 6-neighbor B/S rule!");
+    } else if (currentPreset.family === "hex-cyclic") {
+      const dp = (currentPreset.discrete ??= {});
+      dp.states = 5 + Math.floor(Math.random() * 8);
+      dp.threshold = Math.random() < 0.75 ? 1 : 2;
+      currentPreset.seed = Math.floor(Math.random() * 100000);
+      loadCurrentPreset(false);
+      showToast(`Randomized Cyclic CA (K=${dp.states}, T=${dp.threshold})!`);
     } else if (currentPreset.continuous) {
       const c = currentPreset.continuous;
       c.bandMin = Number((1.2 + Math.random() * 1.4).toFixed(2));

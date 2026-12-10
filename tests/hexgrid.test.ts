@@ -141,7 +141,8 @@ describe("simulation invariants & showcase features", () => {
     expect(decoded!.preset.ring!.innerMax).toBe(3);
   });
 
-  test("all 17 presets execute deterministically without NaN or out-of-range values", () => {
+  test("all 52 presets execute deterministically without NaN or out-of-range values", () => {
+    expect(EXPERIMENT_PRESETS.length).toBe(52);
     for (const preset of EXPERIMENT_PRESETS) {
       const a = new CpuHexEngine(preset, 32, 32);
       const b = new CpuHexEngine(preset, 32, 32);
@@ -157,5 +158,42 @@ describe("simulation invariants & showcase features", () => {
         expect(ca[i]).toBe(cb[i]);
       }
     }
+  });
+
+  test("1-ring Hex CA Zoo presets stay active, preserve 7-copy XOR parity, and roundtrip share URLs", () => {
+    const zooIds = [
+      "hex-snowflake",
+      "hex-parity",
+      "hex-coral",
+      "bays-hex-life",
+      "hex-maze",
+      "hex-brians-brain",
+      "hex-excitable-waves",
+      "hex-comet-gliders",
+      "hex-cyclic",
+      "hex-rgb-mandala",
+    ];
+    for (const id of zooIds) {
+      const eng = new CpuHexEngine(getPresetById(id), 64, 64);
+      for (let s = 0; s < 20; s++) eng.step();
+      expect(eng.getMetrics().activeCells).toBeGreaterThan(0);
+    }
+
+    // 7-cell XOR parity invariant: 1 seed -> 7 cells at t=1 and 7 cells at t=4 (2^2)
+    const parity = new CpuHexEngine(getPresetById("hex-parity"), 64, 64);
+    parity.step();
+    expect(parity.getMetrics().activeCells).toBe(7);
+    for (let s = 0; s < 3; s++) parity.step();
+    expect(parity.getMetrics().activeCells).toBe(7);
+
+    // Share config roundtrip for discrete B/S masks
+    const brain = structuredClone(getPresetById("hex-brians-brain"));
+    brain.discrete!.states = 5;
+    brain.discrete!.surviveMask = (1 << 1) | (1 << 2);
+    const hash = `#cfg=${encodeSharedConfig({ presetId: brain.id, gridDim: 128, preset: brain })}`;
+    const decoded = decodeSharedConfig(hash);
+    expect(decoded).not.toBeNull();
+    expect(decoded!.preset.discrete!.states).toBe(5);
+    expect(decoded!.preset.discrete!.surviveMask).toBe((1 << 1) | (1 << 2));
   });
 });

@@ -8,7 +8,12 @@
 
 import { axialDeltaToOffsetDelta, buildSpiralOffsets, wrap } from "../hex/coords";
 import type { ExperimentPreset } from "../presets";
-import { createInitialGrid, createRng } from "./cpuEngine";
+import {
+  createInitialGrid,
+  createRng,
+  discreteActiveColor,
+  isAlphaPackedPreset,
+} from "./cpuEngine";
 
 export interface ViewState {
   panX: number;
@@ -29,6 +34,16 @@ const RULE_ID_MAP: Record<string, number> = {
   "young-1984": 3,
   "ring-lenia": 4,
   "gaussian-lenia": 5,
+  "hex-life-ca": 6,
+  "hex-generations": 7,
+  "hex-cyclic": 8,
+  "hex-rgb-mandala": 9,
+  "young-aniso": 10,
+  "young-gradient": 11,
+  "young-rosettes": 12,
+  "young-coupled": 13,
+  "bell-lenia": 14,
+  "cyclic-lenia": 15,
 };
 
 export function getKernelRingBounds(preset: ExperimentPreset): {
@@ -174,13 +189,13 @@ export class GpuHexEngine {
 
     this.ishidaLowerUniformBuf = device.createBuffer({
       label: "ishida_lower_uniforms",
-      size: 32,
+      size: 64,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
 
     this.ishidaUpperUniformBuf = device.createBuffer({
       label: "ishida_upper_uniforms",
-      size: 32,
+      size: 64,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
   }
@@ -267,8 +282,9 @@ export class GpuHexEngine {
 
   clear(): void {
     const n = this.width * this.height;
+    const defaultAlpha = isAlphaPackedPreset(this.preset) ? 0.0 : 1.0;
     const zerosColor = new Float32Array(n * 4);
-    for (let i = 0; i < n; i++) zerosColor[i * 4 + 3] = 1.0;
+    for (let i = 0; i < n; i++) zerosColor[i * 4 + 3] = defaultAlpha;
     const zerosU32 = new Uint32Array(n);
     const zerosF32 = new Float32Array(n);
 
@@ -287,10 +303,14 @@ export class GpuHexEngine {
     const offsets = buildSpiralOffsets(0, Math.max(0, Math.min(radius, 8)));
     const par = (cy & 1) as 0 | 1;
     const initTok = this.preset.ishida?.initTokens ?? 10000;
-    const activeCol = this.preset.ring?.activeColor ?? [0.95, 0.97, 1.0];
+    const isDiscrete = isAlphaPackedPreset(this.preset);
+    const activeCol = isDiscrete
+      ? discreteActiveColor(this.preset, 1)
+      : (this.preset.ring?.activeColor ?? [0.95, 0.97, 1.0]);
     const isRgbContinuous =
       this.preset.family === "ring-lenia" ||
       this.preset.family === "gaussian-lenia" ||
+      this.preset.family === "cyclic-lenia" ||
       this.preset.family === "continuous-ca";
 
     const colorTarget =
@@ -312,9 +332,21 @@ export class GpuHexEngine {
         this.singleColorScratch[0] = 0;
         this.singleColorScratch[1] = 0;
         this.singleColorScratch[2] = 0;
-        this.singleColorScratch[3] = 1;
+        this.singleColorScratch[3] = isDiscrete ? 0 : 1;
         this.singleU32Scratch[0] = 0;
         this.singleF32Scratch[0] = 0;
+      } else if (isDiscrete) {
+        const s =
+          this.preset.family === "hex-cyclic"
+            ? Math.floor(this.paintRng() * Math.max(this.preset.discrete?.states ?? 8, 2))
+            : 1;
+        const col = discreteActiveColor(this.preset, s);
+        this.singleColorScratch[0] = col[0];
+        this.singleColorScratch[1] = col[1];
+        this.singleColorScratch[2] = col[2];
+        this.singleColorScratch[3] = s;
+        this.singleU32Scratch[0] = s;
+        this.singleF32Scratch[0] = initTok;
       } else {
         if (this.preset.family === "first-ca" || this.preset.family === "rgb-ca") {
           this.singleColorScratch[0] = 1.0;
@@ -494,8 +526,10 @@ export class GpuHexEngine {
         initTokens: 10000,
         morphogenesis: 0.6,
       };
+      const fg = p.fgColor ?? [0.95, 0.97, 1.0];
+      const glow = p.glowColor ?? [0.08, 0.16, 0.24];
       const writeIshida = (buf: GPUBuffer, isLower: number) => {
-        const ab = new ArrayBuffer(32);
+        const ab = new ArrayBuffer(64);
         const u32 = new Uint32Array(ab);
         const f32 = new Float32Array(ab);
         u32[0] = this.width;
@@ -506,6 +540,14 @@ export class GpuHexEngine {
         f32[5] = p.initTokens * p.removalRate;
         f32[6] = p.initTokens;
         f32[7] = p.morphogenesis;
+        f32[8] = fg[0];
+        f32[9] = fg[1];
+        f32[10] = fg[2];
+        f32[11] = 0;
+        f32[12] = glow[0];
+        f32[13] = glow[1];
+        f32[14] = glow[2];
+        f32[15] = 0;
         this.device.queue.writeBuffer(buf, 0, ab);
       };
       writeIshida(this.ishidaLowerUniformBuf, 1);
@@ -537,6 +579,31 @@ export class GpuHexEngine {
       outputScale = ring.outputScale ?? 0.15;
     }
 
+    const dp = this.preset.discrete ?? {};
+    let auxU0 = 0;
+    if (this.preset.family === "hex-life-ca") {
+      const bMask = (dp.birthMask ?? 2) & 0xff;
+      const sMask = (dp.surviveMask ?? 127) & 0xff;
+      const cMode = (dp.colorMode ?? 0) & 0xff;
+      auxU0 = bMask | (sMask << 8) | (cMode << 16);
+    } else if (this.preset.family === "hex-generations") {
+      const bMask = (dp.birthMask ?? 4) & 0xff;
+      const sMask = (dp.surviveMask ?? 2) & 0xff;
+      const states = Math.max(dp.states ?? 3, 3) & 0xff;
+      const cMode = (dp.colorMode ?? 0) & 0xff;
+      auxU0 = (bMask | (sMask << 8) | (states << 16) | (cMode << 24)) >>> 0;
+    } else if (this.preset.family === "hex-cyclic") {
+      const kStates = Math.max(dp.states ?? 8, 2) & 0xff;
+      const thresh = Math.max(dp.threshold ?? 1, 1) & 0xff;
+      auxU0 = kStates | (thresh << 8);
+    } else if (this.preset.family === "bell-lenia") {
+      const shells = Math.max(ring.shells ?? 1, 1) & 0xff;
+      const pal = Math.max(ring.palette ?? 1, 1) & 0xff;
+      auxU0 = shells | (pal << 8);
+    } else if (this.preset.family === "gaussian-lenia") {
+      auxU0 = (ring.palette ?? 0) & 0xff;
+    }
+
     const ab = new ArrayBuffer(64);
     const u32 = new Uint32Array(ab);
     const i32 = new Int32Array(ab);
@@ -555,8 +622,8 @@ export class GpuHexEngine {
     f32[11] = bandMin;
     f32[12] = bandMax;
     f32[13] = outputScale;
-    f32[14] = 0;
-    f32[15] = 0;
+    u32[14] = auxU0;
+    u32[15] = 0;
     this.device.queue.writeBuffer(this.simUniformBuf, 0, ab);
   }
 

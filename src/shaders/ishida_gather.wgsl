@@ -17,6 +17,14 @@ struct IshidaParams {
     removal_threshold: f32,
     init_tokens: f32,
     morphogenesis: f32,
+    fg_r: f32,
+    fg_g: f32,
+    fg_b: f32,
+    _pad0: f32,
+    glow_r: f32,
+    glow_g: f32,
+    glow_b: f32,
+    _pad1: f32,
 };
 
 @group(0) @binding(0) var<uniform> ip: IshidaParams;
@@ -118,12 +126,12 @@ fn transition_step(@builtin(global_invocation_id) gid: vec3u) {
     }
     state_out[idx] = next_s;
 
-    // Render crisp active state with subtle token-field aura for inactive cells
+    // Render crisp active state with token-field aura for inactive cells
     if (next_s > 0u) {
-        colors[idx] = vec4f(0.95, 0.97, 1.0, 1.0);
+        colors[idx] = vec4f(ip.fg_r, ip.fg_g, ip.fg_b, 1.0);
     } else {
-        let glow = clamp(total_count / max(ip.init_tokens * 0.6, 1.0), 0.0, 1.0) * 0.22;
-        colors[idx] = vec4f(glow * 0.35, glow * 0.65, glow, 1.0);
+        let glow = pow(clamp(total_count / max(ip.init_tokens * 0.55, 1.0), 0.0, 1.0), 0.85);
+        colors[idx] = vec4f(glow * ip.glow_r, glow * ip.glow_g, glow * ip.glow_b, 1.0);
     }
 }
 
