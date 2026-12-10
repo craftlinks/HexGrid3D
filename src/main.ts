@@ -204,16 +204,18 @@ async function bootstrap(): Promise<void> {
     }, 2400);
   };
 
+  const viewportEl = canvas.parentElement ?? document.body;
   const updateCanvasSize = () => {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
-    const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
+    const rect = viewportEl.getBoundingClientRect();
+    const w = Math.max(1, Math.floor(rect.width * dpr));
+    const h = Math.max(1, Math.floor(rect.height * dpr));
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
     }
   };
-  new ResizeObserver(updateCanvasSize).observe(canvas);
+  new ResizeObserver(updateCanvasSize).observe(viewportEl);
   updateCanvasSize();
 
   const syncUniforms = () => {
